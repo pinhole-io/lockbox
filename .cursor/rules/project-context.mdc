@@ -1,0 +1,28 @@
+---
+description: Lockbox origin-bound credential profiles and secret providers
+alwaysApply: true
+---
+
+# Lockbox
+
+`projects/lockbox/` resolves a safe profile alias into secret values.
+
+## Boundaries
+
+- Check the requested origin before any provider call.
+- Never include a locator or value in `Debug`, `Display`, logs, or errors.
+- Never invoke a provider through a shell.
+- Bound every provider process by time and output size.
+- Profile files must be private and bounded.
+
+## Providers
+
+- `OnePasswordCli` is the only provider now.
+- New providers implement `SecretProvider`.
+- Keep provider-specific locator validation inside the provider.
+
+## Testing
+
+- Use `MemoryProvider` through the `test-util` feature.
+- Use fake executables for process tests.
+- Never put a real locator or secret in a test.

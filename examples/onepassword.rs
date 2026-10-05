@@ -1,0 +1,56 @@
+use std::error::Error;
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use lockbox::providers::OnePasswordCli;
+use lockbox::{Lockbox, ProviderRegistry};
+
+const USAGE: &str =
+    "usage: cargo run --example onepassword -- <profile-file> <alias> <requested-url>";
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(run())
+}
+
+async fn run() -> Result<(), Box<dyn Error>> {
+    let mut arguments = std::env::args_os().skip(1);
+    let profile_path = arguments
+        .next()
+        .map(PathBuf::from)
+        .ok_or_else(usage_error)?;
+    let alias = arguments
+        .next()
+        .and_then(|value| value.into_string().ok())
+        .ok_or_else(usage_error)?;
+    let requested_url = arguments
+        .next()
+        .and_then(|value| value.into_string().ok())
+        .ok_or_else(usage_error)?;
+    if arguments.next().is_some() {
+        return Err(usage_error().into());
+    }
+
+    let mut providers = ProviderRegistry::new();
+    providers.register(Arc::new(OnePasswordCli::default()))?;
+    let lockbox = Lockbox::load(&profile_path, providers)?;
+    let resolved = lockbox.resolve(&alias, &requested_url).await?;
+
+    println!("1Password resolved profile `{alias}`.");
+    println!("Allowed origins:");
+    for origin in &resolved.origins {
+        println!("- {origin}");
+    }
+    println!("Resolved fields (values hidden):");
+    for (name, _) in &resolved.fields {
+        println!("- {name}");
+    }
+    Ok(())
+}
+
+fn usage_error() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, USAGE)
+}

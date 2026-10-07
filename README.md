@@ -54,6 +54,13 @@ cargo run --example onepassword -- \
 The requested URL must match one configured origin. The desktop app can ask
 you to approve the `op` request.
 
+## Provision placeholders
+
+Hosts (for example factory `ensure_credential`) can call
+`OnePasswordCli::create_login_placeholders` to create a Login item with
+`changeme` field values, then `Lockbox::upsert_profile_file` to append the
+profile. Locators stay in the host process. Models never see them.
+
 ## Security
 
 - Bind each profile to the smallest possible set of exact origins.

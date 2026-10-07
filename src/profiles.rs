@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
-use std::io::Read;
+use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -49,7 +49,7 @@ pub(crate) fn load_profiles(
     check_private_mode(&metadata)?;
 
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.by_ref()
+    Read::by_ref(&mut file)
         .take(MAX_PROFILE_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| LockboxError::InvalidProfileFile)?;
@@ -130,6 +130,93 @@ fn check_private_mode(metadata: &std::fs::Metadata) -> Result<(), LockboxError> 
 #[cfg(not(unix))]
 fn check_private_mode(_metadata: &std::fs::Metadata) -> Result<(), LockboxError> {
     Ok(())
+}
+
+/// Append a profile to `path` when the alias is new.
+///
+/// Returns `true` when a profile was written, `false` when the alias already exists.
+/// Locators are never logged. The file is rewritten atomically and kept mode `0600`.
+pub fn upsert_profile_file(
+    path: &Path,
+    providers: &ProviderRegistry,
+    alias: &str,
+    origins: &[&str],
+    fields: &[(FieldName, Locator)],
+) -> Result<bool, LockboxError> {
+    let alias = Alias::parse(alias)?;
+    if fields.is_empty() || fields.len() > MAX_FIELDS {
+        return Err(LockboxError::InvalidProfileFile);
+    }
+    if origins.is_empty() || origins.len() > MAX_ORIGINS {
+        return Err(LockboxError::InvalidProfileFile);
+    }
+
+    let existing = load_profiles(path, providers)?;
+    if existing.contains_key(&alias) {
+        return Ok(false);
+    }
+    if existing.len() >= MAX_PROFILES {
+        return Err(LockboxError::InvalidProfileFile);
+    }
+
+    let mut origin_set = BTreeSet::new();
+    for raw_origin in origins {
+        let origin = Origin::parse_exact(raw_origin)?;
+        if !origin_set.insert(origin) {
+            return Err(LockboxError::InvalidProfileFile);
+        }
+    }
+
+    let provider = providers.get(ProviderId::OnePassword)?;
+    for (name, locator) in fields {
+        provider.validate_locator(locator.as_str())?;
+        let _ = name;
+    }
+
+    let mut block = String::new();
+    block.push_str("\n[[profile]]\n");
+    block.push_str(&format!("alias = \"{}\"\n", alias.as_str()));
+    block.push_str("provider = \"onepassword\"\n");
+    block.push_str("origins = [");
+    let origin_list: Vec<String> = origin_set
+        .iter()
+        .map(|o| format!("\"{}\"", o.as_str()))
+        .collect();
+    block.push_str(&origin_list.join(", "));
+    block.push_str("]\n\n[profile.fields]\n");
+    for (name, locator) in fields {
+        // Locators are constrained; write without logging them.
+        block.push_str(&format!("{} = \"{}\"\n", name.as_str(), locator.as_str()));
+    }
+
+    let mut bytes = fs::read(path).map_err(|_| LockboxError::InvalidProfileFile)?;
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
+    }
+    bytes.extend_from_slice(block.as_bytes());
+    if bytes.len() as u64 > MAX_PROFILE_FILE_BYTES {
+        return Err(LockboxError::InvalidProfileFile);
+    }
+
+    let tmp = path.with_extension("toml.tmp");
+    {
+        let mut file = File::create(&tmp).map_err(|_| LockboxError::InvalidProfileFile)?;
+        file.write_all(&bytes)
+            .map_err(|_| LockboxError::InvalidProfileFile)?;
+        file.sync_all()
+            .map_err(|_| LockboxError::InvalidProfileFile)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+            .map_err(|_| LockboxError::InvalidProfileFile)?;
+    }
+    fs::rename(&tmp, path).map_err(|_| LockboxError::InvalidProfileFile)?;
+
+    // Re-validate the full file (including the new profile).
+    let _ = load_profiles(path, providers)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -244,6 +331,61 @@ password = "two"
             load_profiles(&path, &registry()).err(),
             Some(LockboxError::InvalidProfileFile)
         );
+    }
+
+    #[test]
+    fn upsert_appends_and_is_idempotent() {
+        let (_directory, path) = write_profile(
+            r#"
+[[profile]]
+alias = "github"
+provider = "onepassword"
+origins = ["https://github.com"]
+[profile.fields]
+username = "user-ref"
+password = "pass-ref"
+"#,
+        );
+        let providers = registry();
+        let fields = vec![
+            (
+                FieldName::parse("username").unwrap(),
+                Locator::validated("user2-ref".into()),
+            ),
+            (
+                FieldName::parse("password").unwrap(),
+                Locator::validated("pass2-ref".into()),
+            ),
+        ];
+        assert!(
+            upsert_profile_file(
+                &path,
+                &providers,
+                "example",
+                &["https://example.com"],
+                &fields,
+            )
+            .unwrap()
+        );
+        assert!(
+            !upsert_profile_file(
+                &path,
+                &providers,
+                "example",
+                &["https://example.com"],
+                &fields,
+            )
+            .unwrap()
+        );
+        let profiles = load_profiles(&path, &providers).unwrap();
+        assert_eq!(profiles.len(), 2);
+        assert!(profiles.contains_key(&Alias::parse("example").unwrap()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
     }
 
     #[cfg(feature = "onepassword")]

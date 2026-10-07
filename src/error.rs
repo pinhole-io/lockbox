@@ -26,6 +26,8 @@ pub enum LockboxError {
     VaultNotFound,
     #[error("credential item was not found")]
     ItemNotFound,
+    #[error("credential item already exists")]
+    ItemAlreadyExists,
     #[error("credential field was not found")]
     FieldNotFound,
     #[error("credential provider timed out")]

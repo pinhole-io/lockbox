@@ -16,4 +16,6 @@ pub use lockbox::{AliasSummary, Lockbox, ResolvedProfile};
 #[cfg(any(test, feature = "test-util"))]
 pub use provider::test_util::MemoryProvider;
 pub use provider::{ProviderRegistry, SecretProvider};
+#[cfg(feature = "onepassword")]
+pub use providers::build_login_locators;
 pub use types::{Alias, FieldName, Locator, Origin, ProviderId};

@@ -5,8 +5,8 @@ use std::path::Path;
 use secrecy::SecretString;
 use tokio::task::JoinSet;
 
-use crate::profiles::{Profile, load_profiles};
-use crate::{Alias, FieldName, LockboxError, Origin, ProviderRegistry};
+use crate::profiles::{Profile, load_profiles, upsert_profile_file};
+use crate::{Alias, FieldName, Locator, LockboxError, Origin, ProviderRegistry};
 
 const MAX_CONCURRENT_READS: usize = 4;
 
@@ -53,6 +53,27 @@ impl Lockbox {
             profiles,
             providers,
         })
+    }
+
+    /// Append a profile to `path` when `alias` is new. Returns `true` if written.
+    ///
+    /// Locators stay host-only. File mode stays `0600` after an atomic rewrite.
+    pub fn upsert_profile_file(
+        path: &Path,
+        providers: &ProviderRegistry,
+        alias: &str,
+        origins: &[&str],
+        fields: &[(FieldName, Locator)],
+    ) -> Result<bool, LockboxError> {
+        upsert_profile_file(path, providers, alias, origins, fields)
+    }
+
+    /// Whether a profile alias is already loaded.
+    #[must_use]
+    pub fn has_alias(&self, alias: &str) -> bool {
+        Alias::parse(alias)
+            .ok()
+            .is_some_and(|a| self.profiles.contains_key(&a))
     }
 
     /// Return model-safe profile aliases and origins.

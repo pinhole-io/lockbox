@@ -8,11 +8,13 @@ use secrecy::SecretString;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
-use crate::{Locator, LockboxError, ProviderId, SecretProvider};
+use crate::{FieldName, Locator, LockboxError, ProviderId, SecretProvider};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(90);
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 16 * 1024;
 const TERMINATION_TIMEOUT: Duration = Duration::from_secs(1);
+/// Placeholder value written into new Login items (not a real secret).
+const PLACEHOLDER_VALUE: &str = "changeme";
 const INHERITED_ENVIRONMENT: &[&str] = &[
     "PATH",
     "HOME",
@@ -54,6 +56,95 @@ impl OnePasswordCli {
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout.min(DEFAULT_TIMEOUT);
         self
+    }
+
+    /// Create a Login item with placeholder field values, or reuse an existing title.
+    ///
+    /// Returns host-only field locators (`op://vault/title/field`). Never logs values.
+    /// If the item already exists, returns the same constructed locators without error.
+    pub async fn create_login_placeholders(
+        &self,
+        vault: &str,
+        title: &str,
+        fields: &[&str],
+        url: &str,
+    ) -> Result<Vec<(FieldName, Locator)>, LockboxError> {
+        let locators = build_login_locators(vault, title, fields)?;
+        match self
+            .run_item_create(vault, title, fields, url)
+            .await
+        {
+            Ok(()) => Ok(locators),
+            Err(LockboxError::ItemAlreadyExists) => Ok(locators),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn run_item_create(
+        &self,
+        vault: &str,
+        title: &str,
+        fields: &[&str],
+        url: &str,
+    ) -> Result<(), LockboxError> {
+        let mut command = Command::new(&self.binary);
+        command
+            .arg("item")
+            .arg("create")
+            .arg("--category")
+            .arg("Login")
+            .arg("--title")
+            .arg(title)
+            .arg("--vault")
+            .arg(vault)
+            .arg("--url")
+            .arg(url)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        inherit_environment(&mut command);
+        for field in fields {
+            command.arg(format!("{field}={PLACEHOLDER_VALUE}"));
+        }
+
+        let mut child = command
+            .spawn()
+            .map_err(|_| LockboxError::ProviderUnavailable)?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or(LockboxError::ProviderUnavailable)?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or(LockboxError::ProviderUnavailable)?;
+        let max_output_bytes = self.max_output_bytes;
+
+        let operation = async {
+            let (_output, failure_text) = read_streams(stdout, stderr, max_output_bytes).await?;
+            let status = child
+                .wait()
+                .await
+                .map_err(|_| LockboxError::ProviderUnavailable)?;
+            if !status.success() {
+                return Err(classify_create_failure(&failure_text));
+            }
+            Ok(())
+        };
+
+        match tokio::time::timeout(self.timeout, operation).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => {
+                terminate(&mut child).await;
+                Err(error)
+            }
+            Err(_) => {
+                terminate(&mut child).await;
+                Err(LockboxError::Timeout)
+            }
+        }
     }
 
     async fn inject(&self, locator: &Locator) -> Result<SecretString, LockboxError> {
@@ -217,6 +308,57 @@ fn classify_provider_failure(stderr: &[u8]) -> LockboxError {
     } else {
         LockboxError::Denied
     }
+}
+
+fn classify_create_failure(stderr: &[u8]) -> LockboxError {
+    if stderr_contains(stderr, "already exists")
+        || stderr_contains(stderr, "More than one item matches")
+    {
+        LockboxError::ItemAlreadyExists
+    } else {
+        classify_provider_failure(stderr)
+    }
+}
+
+/// Build `op://vault/title/field` locators after validating path segments.
+pub fn build_login_locators(
+    vault: &str,
+    title: &str,
+    fields: &[&str],
+) -> Result<Vec<(FieldName, Locator)>, LockboxError> {
+    validate_op_path_segment(vault)?;
+    validate_op_path_segment(title)?;
+    if fields.is_empty() || fields.len() > 8 {
+        return Err(LockboxError::InvalidFieldName);
+    }
+    let mut out = Vec::with_capacity(fields.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for field in fields {
+        let name = FieldName::parse(field)?;
+        if !seen.insert(name.as_str().to_string()) {
+            return Err(LockboxError::InvalidFieldName);
+        }
+        validate_op_path_segment(name.as_str())?;
+        let raw = format!("op://{vault}/{title}/{}", name.as_str());
+        let provider = OnePasswordCli::default();
+        provider.validate_locator(&raw)?;
+        out.push((name, Locator::validated(raw)));
+    }
+    Ok(out)
+}
+
+fn validate_op_path_segment(raw: &str) -> Result<(), LockboxError> {
+    if raw.is_empty()
+        || raw.len() > 128
+        || raw.contains('/')
+        || raw.contains('\\')
+        || raw.chars().any(char::is_control)
+        || raw.contains("{{")
+        || raw.contains("}}")
+    {
+        return Err(LockboxError::InvalidLocator);
+    }
+    Ok(())
 }
 
 fn stderr_contains(stderr: &[u8], phrase: &str) -> bool {
@@ -398,5 +540,61 @@ exit 1
         assert_eq!(error, LockboxError::ItemNotFound);
         assert!(!error.to_string().contains("ExampleItem"));
         assert!(!format!("{error:?}").contains("ExampleVault"));
+    }
+
+    #[test]
+    fn build_login_locators_are_stable() {
+        let fields = build_login_locators("HARN-VAULT", "github", &["username", "password"]).unwrap();
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].0.as_str(), "username");
+        assert_eq!(
+            format!("{:?}", fields[0].1),
+            "Locator([REDACTED])"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn create_login_placeholders_uses_item_create() {
+        let (_directory, path) = fake_op(
+            r#"#!/bin/sh
+test "$1" = "item" || exit 2
+test "$2" = "create" || exit 3
+printf 'ok'
+"#,
+        );
+        let provider = OnePasswordCli::new(path);
+        let fields = provider
+            .create_login_placeholders(
+                "HARN-VAULT",
+                "probe",
+                &["username", "password"],
+                "https://example.com",
+            )
+            .await
+            .unwrap();
+        assert_eq!(fields.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn create_treats_already_exists_as_success() {
+        let (_directory, path) = fake_op(
+            r#"#!/bin/sh
+printf '%s\n' 'item already exists' >&2
+exit 1
+"#,
+        );
+        let provider = OnePasswordCli::new(path);
+        let fields = provider
+            .create_login_placeholders(
+                "HARN-VAULT",
+                "probe",
+                &["username"],
+                "https://example.com",
+            )
+            .await
+            .unwrap();
+        assert_eq!(fields.len(), 1);
     }
 }

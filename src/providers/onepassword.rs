@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::task::Poll;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use secrecy::SecretString;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::{Locator, LockboxError, ProviderId, SecretProvider};
@@ -62,7 +63,7 @@ impl OnePasswordCli {
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         inherit_environment(&mut command);
 
@@ -75,6 +76,10 @@ impl OnePasswordCli {
             .ok_or(LockboxError::ProviderUnavailable)?;
         let stdout = child
             .stdout
+            .take()
+            .ok_or(LockboxError::ProviderUnavailable)?;
+        let stderr = child
+            .stderr
             .take()
             .ok_or(LockboxError::ProviderUnavailable)?;
         let template = format!("{{{{ {} }}}}", locator.as_str());
@@ -90,12 +95,7 @@ impl OnePasswordCli {
                 .await
                 .map_err(|_| LockboxError::ProviderUnavailable)?;
             drop(stdin);
-            let mut output = Vec::new();
-            stdout
-                .take((max_output_bytes + 1) as u64)
-                .read_to_end(&mut output)
-                .await
-                .map_err(|_| LockboxError::ProviderUnavailable)?;
+            let (output, failure_text) = read_streams(stdout, stderr, max_output_bytes).await?;
             if output.len() > max_output_bytes {
                 return Err(LockboxError::InvalidOutput);
             }
@@ -104,7 +104,7 @@ impl OnePasswordCli {
                 .await
                 .map_err(|_| LockboxError::ProviderUnavailable)?;
             if !status.success() {
-                return Err(LockboxError::Denied);
+                return Err(classify_provider_failure(&failure_text));
             }
             if output.is_empty() {
                 return Err(LockboxError::InvalidOutput);
@@ -149,6 +149,79 @@ impl SecretProvider for OnePasswordCli {
     async fn read(&self, locator: &Locator) -> Result<SecretString, LockboxError> {
         self.inject(locator).await
     }
+}
+
+/// Read both pipes together so a full stderr pipe cannot stall `op`.
+async fn read_streams(
+    stdout: impl AsyncRead + Unpin,
+    stderr: impl AsyncRead + Unpin,
+    max_output_bytes: usize,
+) -> Result<(Vec<u8>, Vec<u8>), LockboxError> {
+    let mut stdout = Box::pin(read_capped(stdout, max_output_bytes));
+    let mut stderr = Box::pin(read_capped(stderr, max_output_bytes));
+    let mut stdout_result = None;
+    let mut stderr_result = None;
+    std::future::poll_fn(|context| {
+        if stdout_result.is_none()
+            && let Poll::Ready(result) = stdout.as_mut().poll(context)
+        {
+            stdout_result = Some(result);
+        }
+        if stderr_result.is_none()
+            && let Poll::Ready(result) = stderr.as_mut().poll(context)
+        {
+            stderr_result = Some(result);
+        }
+        if stdout_result.is_some() && stderr_result.is_some() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    match (stdout_result, stderr_result) {
+        (Some(Ok(stdout)), Some(Ok(stderr))) => Ok((stdout, stderr)),
+        (Some(Err(error)), _) | (_, Some(Err(error))) => Err(error),
+        _ => Err(LockboxError::ProviderUnavailable),
+    }
+}
+
+async fn read_capped(
+    reader: impl AsyncRead + Unpin,
+    max_output_bytes: usize,
+) -> Result<Vec<u8>, LockboxError> {
+    let mut output = Vec::new();
+    reader
+        .take((max_output_bytes + 1) as u64)
+        .read_to_end(&mut output)
+        .await
+        .map_err(|_| LockboxError::ProviderUnavailable)?;
+    Ok(output)
+}
+
+/// Map `op` failure text to a static error.
+///
+/// `op` 2.40 puts the vault, item, or field name in this text.
+/// Match the fixed phrases, then drop the text.
+fn classify_provider_failure(stderr: &[u8]) -> LockboxError {
+    if stderr_contains(stderr, "isn't a field in the ")
+        || stderr_contains(stderr, "could not find field")
+    {
+        LockboxError::FieldNotFound
+    } else if stderr_contains(stderr, "isn't an item in ") {
+        LockboxError::ItemNotFound
+    } else if stderr_contains(stderr, "isn't a vault in this account") {
+        LockboxError::VaultNotFound
+    } else if stderr_contains(stderr, "invalid secret reference") {
+        LockboxError::InvalidLocator
+    } else {
+        LockboxError::Denied
+    }
+}
+
+fn stderr_contains(stderr: &[u8], phrase: &str) -> bool {
+    let needle = phrase.as_bytes();
+    stderr.windows(needle.len()).any(|window| window == needle)
 }
 
 fn inherit_environment(command: &mut Command) {
@@ -265,5 +338,65 @@ while [ "$i" -lt 17000 ]; do printf x; i=$((i + 1)); done
             provider.read(&locator).await.unwrap_err(),
             LockboxError::InvalidOutput
         );
+    }
+
+    #[test]
+    fn classifies_op_failures_without_leaking_stderr() {
+        let cases: &[(&[u8], LockboxError, &str)] = &[
+            (
+                br#""ExampleVault" isn't a vault in this account. Specify the vault with its ID or name."#,
+                LockboxError::VaultNotFound,
+                "ExampleVault",
+            ),
+            (
+                br#""ExampleItem" isn't an item in the "ExampleVault" vault. Specify the item with its UUID, name, or domain."#,
+                LockboxError::ItemNotFound,
+                "ExampleItem",
+            ),
+            (
+                br#""ExampleField" isn't a field in the "ExampleItem" item."#,
+                LockboxError::FieldNotFound,
+                "ExampleField",
+            ),
+            (
+                b"could not find field or file ExampleField on item ExampleItem in vault ExampleVault",
+                LockboxError::FieldNotFound,
+                "ExampleVault",
+            ),
+            (
+                b"invalid secret reference 'op://ExampleVault/ExampleItem/ExampleField'",
+                LockboxError::InvalidLocator,
+                "op://ExampleVault",
+            ),
+            (
+                b"authorization prompt dismissed, please try again",
+                LockboxError::Denied,
+                "authorization prompt dismissed",
+            ),
+        ];
+        for &(stderr, expected, marker) in cases {
+            let error = classify_provider_failure(stderr);
+            assert_eq!(error, expected);
+            let rendered = format!("{error} {error:?}");
+            assert!(!rendered.contains(marker), "{rendered}");
+        }
+        assert_eq!(classify_provider_failure(b""), LockboxError::Denied);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn maps_item_not_found_from_op_stderr() {
+        let (_directory, path) = fake_op(
+            r#"#!/bin/sh
+printf '%s\n' '"ExampleItem" isn'"'"'t an item in the "ExampleVault" vault.' >&2
+exit 1
+"#,
+        );
+        let provider = OnePasswordCli::new(path);
+        let locator = Locator::validated("op://Test/Item/password".to_string());
+        let error = provider.read(&locator).await.unwrap_err();
+        assert_eq!(error, LockboxError::ItemNotFound);
+        assert!(!error.to_string().contains("ExampleItem"));
+        assert!(!format!("{error:?}").contains("ExampleVault"));
     }
 }

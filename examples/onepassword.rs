@@ -9,11 +9,15 @@ use lockbox::{Lockbox, ProviderRegistry};
 const USAGE: &str =
     "usage: cargo run --example onepassword -- <profile-file> <alias> <requested-url>";
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?;
-    runtime.block_on(run())
+        .build()
+        .expect("failed to build runtime");
+    if let Err(error) = runtime.block_on(run()) {
+        eprintln!("Error: {error}");
+        std::process::exit(1);
+    }
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {

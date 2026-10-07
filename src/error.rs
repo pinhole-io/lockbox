@@ -22,6 +22,12 @@ pub enum LockboxError {
     ProviderUnavailable,
     #[error("credential provider denied access")]
     Denied,
+    #[error("credential vault was not found")]
+    VaultNotFound,
+    #[error("credential item was not found")]
+    ItemNotFound,
+    #[error("credential field was not found")]
+    FieldNotFound,
     #[error("credential provider timed out")]
     Timeout,
     #[error("credential provider returned invalid output")]

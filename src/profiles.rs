@@ -77,7 +77,7 @@ fn validate_profile(
     providers: &ProviderRegistry,
 ) -> Result<Profile, LockboxError> {
     let alias = Alias::parse(&raw.alias).map_err(|_| LockboxError::InvalidProfileFile)?;
-    if raw.origins.is_empty() || raw.origins.len() > MAX_ORIGINS {
+    if raw.origins.len() > MAX_ORIGINS {
         return Err(LockboxError::InvalidProfileFile);
     }
     if raw.fields.is_empty() || raw.fields.len() > MAX_FIELDS {

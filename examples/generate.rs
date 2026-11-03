@@ -37,6 +37,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
     println!("Wrote {} profiles.", generated.aliases.len());
     for summary in &generated.aliases {
         println!("- {}", summary.alias);
+        if summary.origins.is_empty() {
+            println!("  - no website");
+        }
         for origin in &summary.origins {
             println!("  - {origin}");
         }

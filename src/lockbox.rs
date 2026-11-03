@@ -104,7 +104,26 @@ impl Lockbox {
         if !profile.origins.contains(&requested_origin) {
             return Err(LockboxError::OriginNotAllowed);
         }
+        self.read_profile(profile).await
+    }
 
+    /// Resolve one profile that has no website origin.
+    ///
+    /// A profile with origins stays URL-bound. This call returns `OriginNotAllowed` for it and does not read a secret.
+    pub async fn resolve_unbound(&self, alias: &str) -> Result<ResolvedProfile, LockboxError> {
+        let alias = Alias::parse(alias)?;
+        let profile = self
+            .profiles
+            .get(&alias)
+            .cloned()
+            .ok_or(LockboxError::UnknownAlias)?;
+        if !profile.origins.is_empty() {
+            return Err(LockboxError::OriginNotAllowed);
+        }
+        self.read_profile(profile).await
+    }
+
+    async fn read_profile(&self, profile: Profile) -> Result<ResolvedProfile, LockboxError> {
         let provider = self.providers.get(profile.provider)?;
         let mut pending = profile.fields.into_iter().enumerate();
         let mut reads = JoinSet::new();
@@ -200,6 +219,8 @@ username = "username-ref"
             .await
             .unwrap_err();
         assert_eq!(error, LockboxError::OriginNotAllowed);
+        let unbound = lockbox.resolve_unbound("github").await.unwrap_err();
+        assert_eq!(unbound, LockboxError::OriginNotAllowed);
         assert_eq!(provider.read_count(), 0);
     }
 
@@ -217,5 +238,45 @@ username = "username-ref"
         assert!(!debug.contains("marker-user"));
         assert!(!debug.contains("marker-password"));
         assert_eq!(resolved.fields[0].1.expose_secret(), "marker-password");
+    }
+
+    #[tokio::test]
+    async fn unbound_profile_is_not_read_for_a_url() {
+        let provider = MemoryProvider::new();
+        provider.insert("password-ref", "marker-password");
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("credentials.toml");
+        fs::write(
+            &path,
+            r#"
+[[profile]]
+alias = "api"
+provider = "onepassword"
+origins = []
+[profile.fields]
+password = "password-ref"
+"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let mut providers = ProviderRegistry::new();
+        providers.register(Arc::new(provider.clone())).unwrap();
+        let lockbox = Lockbox::load(&path, providers).unwrap();
+
+        let url_error = lockbox
+            .resolve("api", "https://example.com")
+            .await
+            .unwrap_err();
+        assert_eq!(url_error, LockboxError::OriginNotAllowed);
+        assert_eq!(provider.read_count(), 0);
+
+        let resolved = lockbox.resolve_unbound("api").await.unwrap();
+        assert!(resolved.origins.is_empty());
+        assert_eq!(resolved.fields[0].1.expose_secret(), "marker-password");
+        assert_eq!(provider.read_count(), 1);
     }
 }

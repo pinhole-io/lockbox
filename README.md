@@ -86,7 +86,7 @@ password = "op://Vault/Item/password"
 | Origin | Exact `https` origin. No user info, path, query, or fragment. |
 | Provider | `onepassword` |
 | Fields | 1 to 8 |
-| Origins | 1 to 16 |
+| Origins | 0 to 16. An empty list means the Login item has no website. |
 | Profiles | 1 to 32 |
 | File size | At most 64 KiB |
 
@@ -104,11 +104,12 @@ chmod 600 credentials.toml
 
 The command runs `op item list`. It reads titles and website URLs. It does not read secret values.
 
+- The command lists every Login item in the vault.
 - The item title becomes the `op://` path.
 - The alias is the title in lowercase. Spaces and other characters become `-`.
 - Each website URL becomes an exact `https` origin. A path, query, or fragment is dropped.
+- A Login item with no website is still written. Its origin list is empty.
 - Each Login item gets `username` and `password` locators.
-- Items with no exact `https` origin are skipped.
 - More than 32 profiles, or more than 128 listed items, fails. The old file stays in place.
 - On Unix the new file mode is `0600`.
 - List output is capped at 256 KiB.
@@ -158,7 +159,7 @@ async fn demo() -> Result<(), lockbox::LockboxError> {
 
 `aliases` returns the alias and the origins. That summary is safe to show. `ResolvedProfile` debug output lists field names and hides values.
 
-`resolve` checks the requested URL origin before it calls the provider. A mismatch returns `OriginNotAllowed`.
+`resolve` checks the requested URL origin before it calls the provider. A mismatch returns `OriginNotAllowed`. A profile with an empty origin list is not read for a URL. `resolve_unbound` reads that profile. A profile that has origins is not read by `resolve_unbound`.
 
 ## Limits
 
@@ -171,7 +172,7 @@ Errors are `LockboxError`. An error string never includes a locator or a secret 
 | `InvalidLocator` | The provider rejected the locator |
 | `InvalidProfileFile` | The file is missing, too large, or not valid TOML |
 | `UnsafeProfilePermissions` | Unix mode allows group or world access |
-| `NothingToGenerate` | No Login item had an alias and an exact HTTPS origin |
+| `NothingToGenerate` | The vault has no usable Login item |
 | `DuplicateAlias` | Two item titles make the same alias |
 | `TooManyProfiles` | More than 32 profiles, or more than 128 listed items |
 | `UnknownAlias` | The alias is not in the file |
@@ -209,7 +210,7 @@ A new provider implements `SecretProvider`. Keep locator checks inside that prov
 | What you see | What to do |
 | --- | --- |
 | `credential profile file permissions are unsafe` | Run `chmod 600` on the profile file. |
-| `no credential profile could be generated` | Add an HTTPS website to a Login item, or choose another vault. |
+| `no credential profile could be generated` | The vault has no Login item the command can use. |
 | `credential aliases are not unique` | Rename one item. Two titles became the same alias. |
 | `too many credential profiles` | Use a vault with at most 32 usable Login items. |
 | `credential origin is not allowed` | The URL origin is not an exact entry in `origins`. |

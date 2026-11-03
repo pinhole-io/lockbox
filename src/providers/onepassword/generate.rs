@@ -65,8 +65,9 @@ impl OnePasswordCli {
     /// Write a private profile file from Login items in one vault.
     ///
     /// The list includes titles and website URLs. It does not read secret values.
-    /// A Login item becomes a profile when the title yields an alias and a website
-    /// yields an exact HTTPS origin. The file is replaced only after it validates.
+    /// Every Login item with a usable title becomes a profile. A website becomes an
+    /// exact HTTPS origin. A Login item with no website is still written, with an
+    /// empty origin list. The file is replaced only after it validates.
     /// On Unix the mode is `0600`.
     ///
     /// At most 32 profiles are written. A list longer than 128 items is rejected.
@@ -206,8 +207,8 @@ fn select_item(vault: &str, item: &ListedItem) -> ItemChoice {
             origins.insert(origin);
         }
     }
-    if origins.is_empty() || origins.len() > MAX_ORIGINS {
-        return ItemChoice::Skip;
+    if origins.len() > MAX_ORIGINS {
+        origins = origins.into_iter().take(MAX_ORIGINS).collect();
     }
 
     let Ok(fields) = build_login_locators(vault, &item.title, &["username", "password"]) else {
@@ -315,8 +316,10 @@ mod tests {
 ]
 "#;
         let (body, skipped) = profiles_from_json("Test", json).unwrap();
-        assert_eq!(skipped, 3);
+        assert_eq!(skipped, 1);
         assert!(body.contains("alias = \"github\""));
+        assert!(body.contains("alias = \"notes\""));
+        assert!(body.contains("origins = []"));
         assert!(body.contains("https://github.com"));
         assert!(!body.contains("/login"));
         assert!(!body.contains("http://"));
@@ -343,6 +346,11 @@ mod tests {
             profiles_from_json("Test", br"[]").unwrap_err(),
             LockboxError::NothingToGenerate
         );
+        let (body, skipped) =
+            profiles_from_json("Test", br#"[{"title":"GitHub","category":"LOGIN"}]"#).unwrap();
+        assert_eq!(skipped, 0);
+        assert!(body.contains("alias = \"github\""));
+        assert!(body.contains("origins = []"));
         let mut items = Vec::new();
         for index in 0..33 {
             items.push(format!(
@@ -357,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn item_with_too_many_origins_is_skipped() {
+    fn item_with_too_many_origins_keeps_the_origin_limit() {
         let mut urls = Vec::new();
         for index in 0..17 {
             urls.push(format!(r#"{{"href":"https://h{index}.example"}}"#));
@@ -366,10 +374,9 @@ mod tests {
             r#"[{{"title":"Wide","category":"LOGIN","urls":[{}]}}]"#,
             urls.join(",")
         );
-        assert_eq!(
-            profiles_from_json("Test", json.as_bytes()).unwrap_err(),
-            LockboxError::NothingToGenerate
-        );
+        let (body, skipped) = profiles_from_json("Test", json.as_bytes()).unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(body.matches("https://h").count(), MAX_ORIGINS);
     }
 
     #[cfg(unix)]
@@ -424,13 +431,15 @@ EOF
         let text = std::fs::read_to_string(&output).unwrap();
         let debug = format!("{generated:?}");
 
-        assert_eq!(generated.aliases.len(), 1);
+        assert_eq!(generated.aliases.len(), 2);
         assert_eq!(generated.aliases[0].alias.as_str(), "github");
         assert_eq!(
             generated.aliases[0].origins[0].as_str(),
             "https://github.com"
         );
-        assert_eq!(generated.skipped, 1);
+        assert_eq!(generated.aliases[1].alias.as_str(), "notes");
+        assert!(generated.aliases[1].origins.is_empty());
+        assert_eq!(generated.skipped, 0);
         assert!(!text.contains("keep-me"));
         assert!(!text.contains("marker-"));
         assert!(!debug.contains("op://"));

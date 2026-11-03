@@ -7,7 +7,7 @@ use lockbox::providers::OnePasswordCli;
 use lockbox::{Lockbox, ProviderRegistry};
 
 const USAGE: &str =
-    "usage: cargo run --example onepassword -- <profile-file> <alias> <requested-url>";
+    "usage: cargo run --example onepassword -- <profile-file> <alias> [requested-url]";
 
 fn main() {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -32,8 +32,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .ok_or_else(usage_error)?;
     let requested_url = arguments
         .next()
-        .and_then(|value| value.into_string().ok())
-        .ok_or_else(usage_error)?;
+        .and_then(|value| value.into_string().ok());
     if arguments.next().is_some() {
         return Err(usage_error().into());
     }
@@ -41,10 +40,16 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let mut providers = ProviderRegistry::new();
     providers.register(Arc::new(OnePasswordCli::default()))?;
     let lockbox = Lockbox::load(&profile_path, providers)?;
-    let resolved = lockbox.resolve(&alias, &requested_url).await?;
+    let resolved = match requested_url.as_deref() {
+        Some(url) => lockbox.resolve(&alias, url).await?,
+        None => lockbox.resolve_unbound(&alias).await?,
+    };
 
     println!("1Password resolved profile `{alias}`.");
     println!("Allowed origins:");
+    if resolved.origins.is_empty() {
+        println!("- no website");
+    }
     for origin in &resolved.origins {
         println!("- {origin}");
     }

@@ -65,7 +65,13 @@ cargo run --example onepassword -- \
   https://github.com/login
 ```
 
-The requested URL must match one configured origin. The desktop app can ask you to approve the `op` request.
+Pass a URL when the profile has a website. The URL origin must match that list. Omit the URL when the profile has no website. The desktop app can ask you to approve the `op` request.
+
+```bash
+cargo run --example onepassword -- \
+  ./credentials.toml \
+  github
+```
 
 ## Profile file
 

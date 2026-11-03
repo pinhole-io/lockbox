@@ -2,4 +2,4 @@
 mod onepassword;
 
 #[cfg(feature = "onepassword")]
-pub use onepassword::{OnePasswordCli, build_login_locators};
+pub use onepassword::{GeneratedCredentials, OnePasswordCli, build_login_locators};

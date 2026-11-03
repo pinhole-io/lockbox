@@ -8,9 +8,9 @@ use serde::Deserialize;
 use crate::{Alias, FieldName, Locator, LockboxError, Origin, ProviderId, ProviderRegistry};
 
 const MAX_PROFILE_FILE_BYTES: u64 = 64 * 1024;
-const MAX_PROFILES: usize = 32;
+pub(crate) const MAX_PROFILES: usize = 32;
 const MAX_FIELDS: usize = 8;
-const MAX_ORIGINS: usize = 16;
+pub(crate) const MAX_ORIGINS: usize = 16;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Profile {
@@ -219,6 +219,47 @@ pub fn upsert_profile_file(
     Ok(true)
 }
 
+/// Replace `path` with `body` only after the new file validates.
+///
+/// On failure the previous file stays in place. Unix mode is `0600`.
+pub(crate) fn write_validated_profile_file(
+    path: &Path,
+    providers: &ProviderRegistry,
+    body: &str,
+) -> Result<(), LockboxError> {
+    if body.is_empty() || body.len() as u64 > MAX_PROFILE_FILE_BYTES {
+        return Err(LockboxError::InvalidProfileFile);
+    }
+    let tmp = path.with_extension("toml.tmp");
+    if let Err(error) = write_private_temp(&tmp, body) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = load_profiles(&tmp, providers) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    fs::rename(&tmp, path).map_err(|_| {
+        let _ = fs::remove_file(&tmp);
+        LockboxError::InvalidProfileFile
+    })
+}
+
+fn write_private_temp(tmp: &Path, body: &str) -> Result<(), LockboxError> {
+    let mut file = File::create(tmp).map_err(|_| LockboxError::InvalidProfileFile)?;
+    file.write_all(body.as_bytes())
+        .map_err(|_| LockboxError::InvalidProfileFile)?;
+    file.sync_all()
+        .map_err(|_| LockboxError::InvalidProfileFile)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(tmp, fs::Permissions::from_mode(0o600))
+            .map_err(|_| LockboxError::InvalidProfileFile)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -420,5 +461,24 @@ password = "Test/Item/password"
 "#,
         );
         assert!(load_profiles(&bad_locator, &providers).is_err());
+    }
+
+    #[test]
+    fn replace_keeps_the_old_file_when_the_new_body_is_invalid() {
+        let (_directory, path) = write_profile(
+            r#"
+[[profile]]
+alias = "github"
+provider = "onepassword"
+origins = ["https://github.com"]
+[profile.fields]
+password = "test-password"
+"#,
+        );
+        let original = fs::read_to_string(&path).unwrap();
+        let error = write_validated_profile_file(&path, &registry(), "not toml").unwrap_err();
+        assert_eq!(error, LockboxError::InvalidProfileFile);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert!(!path.with_extension("toml.tmp").exists());
     }
 }

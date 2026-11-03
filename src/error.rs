@@ -12,6 +12,12 @@ pub enum LockboxError {
     InvalidLocator,
     #[error("credential profile file is invalid")]
     InvalidProfileFile,
+    #[error("no credential profile could be generated")]
+    NothingToGenerate,
+    #[error("credential aliases are not unique")]
+    DuplicateAlias,
+    #[error("too many credential profiles")]
+    TooManyProfiles,
     #[error("credential profile file permissions are unsafe")]
     UnsafeProfilePermissions,
     #[error("credential alias is unknown")]

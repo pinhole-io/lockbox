@@ -10,6 +10,10 @@ use tokio::process::Command;
 
 use crate::{FieldName, Locator, LockboxError, ProviderId, SecretProvider};
 
+mod generate;
+
+pub use generate::GeneratedCredentials;
+
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(90);
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 16 * 1024;
 const TERMINATION_TIMEOUT: Duration = Duration::from_secs(1);
@@ -70,10 +74,7 @@ impl OnePasswordCli {
         url: &str,
     ) -> Result<Vec<(FieldName, Locator)>, LockboxError> {
         let locators = build_login_locators(vault, title, fields)?;
-        match self
-            .run_item_create(vault, title, fields, url)
-            .await
-        {
+        match self.run_item_create(vault, title, fields, url).await {
             Ok(()) => Ok(locators),
             Err(LockboxError::ItemAlreadyExists) => Ok(locators),
             Err(error) => Err(error),
@@ -544,13 +545,11 @@ exit 1
 
     #[test]
     fn build_login_locators_are_stable() {
-        let fields = build_login_locators("HARN-VAULT", "github", &["username", "password"]).unwrap();
+        let fields =
+            build_login_locators("HARN-VAULT", "github", &["username", "password"]).unwrap();
         assert_eq!(fields.len(), 2);
         assert_eq!(fields[0].0.as_str(), "username");
-        assert_eq!(
-            format!("{:?}", fields[0].1),
-            "Locator([REDACTED])"
-        );
+        assert_eq!(format!("{:?}", fields[0].1), "Locator([REDACTED])");
     }
 
     #[cfg(unix)]
@@ -587,12 +586,7 @@ exit 1
         );
         let provider = OnePasswordCli::new(path);
         let fields = provider
-            .create_login_placeholders(
-                "HARN-VAULT",
-                "probe",
-                &["username"],
-                "https://example.com",
-            )
+            .create_login_placeholders("HARN-VAULT", "probe", &["username"], "https://example.com")
             .await
             .unwrap();
         assert_eq!(fields.len(), 1);

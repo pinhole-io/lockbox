@@ -1,20 +1,23 @@
 [package]
 name = "lockbox"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "Origin-bound credential profiles with pluggable secret providers"
-license = "BSD-4-Clause"
+license = "MIT"
+repository = "https://github.com/pinhole-io/lockbox"
+readme = "README.md"
 rust-version = "1.88"
 
 [features]
 default = ["onepassword"]
-onepassword = []
+onepassword = ["dep:serde_json"]
 test-util = []
 
 [dependencies]
 async-trait = "0.1"
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "process", "rt", "sync", "time"] }
 toml = "0.9"
@@ -27,4 +30,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [[example]]
 name = "onepassword"
+required-features = ["onepassword"]
+
+[[example]]
+name = "generate"
 required-features = ["onepassword"]

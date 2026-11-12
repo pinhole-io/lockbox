@@ -30,9 +30,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .next()
         .and_then(|value| value.into_string().ok())
         .ok_or_else(usage_error)?;
-    let requested_url = arguments
-        .next()
-        .and_then(|value| value.into_string().ok());
+    let requested_url = arguments.next().and_then(|value| value.into_string().ok());
     if arguments.next().is_some() {
         return Err(usage_error().into());
     }

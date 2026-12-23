@@ -35,4 +35,20 @@ required-features = ["onepassword"]
 name = "generate"
 required-features = ["onepassword"]
 
-[lints]
+[lints.clippy]
+expect_used = "warn"
+unwrap_used = "warn"
+
+[profile.dev]
+debug = "limited"
+split-debuginfo = "unpacked"
+
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+strip = "symbols"
+overflow-checks = true

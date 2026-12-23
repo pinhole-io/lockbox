@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust edition 2024](https://img.shields.io/badge/rust-edition%202024-orange.svg)](Cargo.toml)
-[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
+[![Rust 1.100.1](https://img.shields.io/badge/rust-1.100.1-orange.svg)](Cargo.toml)
 
 **Origin-bound credential profiles.** A host resolves a profile alias for one exact HTTPS origin. The caller sees aliases and origins. Secret locators and values stay in the host process.
 
@@ -28,7 +28,7 @@ Release `1.0.0`.
 
 ## Requirements
 
-- Rust 1.88 or newer.
+- Rust 1.100.1. `rust-toolchain.toml` pins the channel.
 - The 1Password CLI, `op`, when you use the default provider.
 - The 1Password desktop app, with **Settings → Developer → Integrate with 1Password CLI** enabled.
 

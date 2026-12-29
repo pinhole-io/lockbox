@@ -303,7 +303,8 @@ password = "test-password"
 "#,
         );
         let profiles = load_profiles(&path, &registry()).unwrap();
-        let profile = profiles.get(&Alias::parse("github").unwrap()).unwrap();
+        let alias = Alias::parse("github").expect("alias");
+        let profile = profiles.get(&alias).expect("profile");
         assert_eq!(profile.origins[0].as_str(), "https://github.com");
         assert_eq!(profile.fields.len(), 2);
     }

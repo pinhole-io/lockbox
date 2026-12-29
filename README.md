@@ -229,6 +229,7 @@ A new provider implements `SecretProvider`. Keep locator checks inside that prov
 ```bash
 cargo fmt
 cargo clippy --all-targets --all-features -- -D warnings
+bash scripts/check-max-lines.sh
 cargo test --all-features
 ```
 

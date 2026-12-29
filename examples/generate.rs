@@ -1,20 +1,28 @@
 use std::error::Error;
 use std::io;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use lockbox::providers::OnePasswordCli;
 
 const USAGE: &str = "usage: cargo run --example generate -- <profile-file> <vault>";
 
-fn main() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("failed to build runtime");
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     if let Err(error) = runtime.block_on(run()) {
         eprintln!("Error: {error}");
-        std::process::exit(1);
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {

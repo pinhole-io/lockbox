@@ -8,6 +8,8 @@
 
 [Quick start](#quick-start) · [Profile file](#profile-file) · [1Password](#1password) · [Security](#security)
 
+Writing: [Show the model an alias. Never show it the secret.](https://blog.nyoung.dev/posts/the-model-should-never-see-the-secret/)
+
 Release `1.0.0`.
 
 ## Contents
